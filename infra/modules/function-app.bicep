@@ -67,14 +67,15 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
           }
         }
       }
-      // At most 10 requests run at once, so at most 10 database connections are in use.
+      // At most 40 requests run at once, so at most 40 database connections are in use.
+      // The 1 vCore database allows 75 concurrent workers.
       // 10 instances use 2.5 of the 15 cores that a student subscription may use.
       scaleAndConcurrency: {
         instanceMemoryMB: 512
         maximumInstanceCount: 10
         triggers: {
           http: {
-            perInstanceConcurrency: 1
+            perInstanceConcurrency: 4
           }
         }
       }
