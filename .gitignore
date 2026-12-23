@@ -1,0 +1,42 @@
+# Secrets and local settings (only *.example files are committed)
+.env
+.env.*
+!.env.example
+local.settings.json
+*.local.bicepparam
+*.local.json
+*.pem
+*.key
+*.pfx
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Azure Functions
+.python_packages/
+__azurite_db*__.json
+__blobstorage__/
+__queuestorage__/
+.azurite/
+bin/
+obj/
+
+# Build and deployment output
+*.zip
+infra/**/*.json
+.azure/
+
+# Logs, editors, OS
+*.log
+.vscode/
+.idea/
+.DS_Store
