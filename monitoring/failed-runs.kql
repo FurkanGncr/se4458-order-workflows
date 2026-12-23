@@ -1,0 +1,21 @@
+// Failed workflow runs of the last 24 hours, with the step that failed first.
+// Run in the Log Analytics workspace log-orders. New rows need about 5 minutes to arrive.
+let logs = AzureDiagnostics
+    | where TimeGenerated > ago(24h)
+    | where ResourceProvider == "MICROSOFT.LOGIC" and Category == "WorkflowRuntime";
+let failedRuns = logs
+    | where OperationName endswith "/workflowRunCompleted" and status_s == "Failed"
+    | project RunId = resource_runId_s, Workflow = resource_workflowName_s,
+        Started = startTime_t, Ended = endTime_t,
+        RunError = column_ifexists("error_code_s", ""),
+        Message = column_ifexists("error_message_s", "");
+// A scope or condition around a failed step also fails, with the code ActionFailed.
+let firstFailedStep = logs
+    | where OperationName endswith "/workflowActionCompleted"
+    | where status_s in ("Failed", "TimedOut") and code_s != "ActionFailed"
+    | summarize arg_min(endTime_t, resource_actionName_s, code_s) by RunId = resource_runId_s;
+failedRuns
+| join kind=leftouter firstFailedStep on RunId
+| project Started, Workflow, RunId, FailedStep = resource_actionName_s, StepCode = code_s,
+    RunError, Message, DurationSeconds = round((Ended - Started) / 1s, 1)
+| order by Started desc

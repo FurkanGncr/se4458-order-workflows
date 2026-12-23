@@ -1,0 +1,13 @@
+{
+  "orderId": "ORD-1006",
+  "customerId": "CUST-104",
+  "items": [
+    {
+      "productId": "P200",
+      "quantity": 1
+    }
+  ],
+  "paymentMethod": "CREDIT_CARD",
+  "deliveryType": "STANDARD",
+  "paymentToken": "tok_transient_failure"
+}

@@ -1,0 +1,888 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": {
+      "type": "Object",
+      "defaultValue": {}
+    },
+    "functionBaseUrl": {
+      "type": "String"
+    },
+    "functionKey": {
+      "type": "SecureString"
+    },
+    "subscriptionId": {
+      "type": "String"
+    },
+    "storageAccountId": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "When_an_order_file_is_uploaded": {
+      "type": "ApiConnectionWebhook",
+      "description": "One run per file. See events/event-grid-filter.md.",
+      "splitOn": "@triggerBody()",
+      "inputs": {
+        "host": {
+          "connection": {
+            "name": "@parameters('$connections')['azureeventgrid']['connectionId']"
+          }
+        },
+        "path": "/subscriptions/@{encodeURIComponent(parameters('subscriptionId'))}/providers/@{encodeURIComponent('Microsoft.Storage.StorageAccounts')}/resource/eventSubscriptions",
+        "queries": {
+          "x-ms-api-version": "2017-09-15-preview"
+        },
+        "body": {
+          "properties": {
+            "topic": "@parameters('storageAccountId')",
+            "destination": {
+              "endpointType": "webhook",
+              "properties": {
+                "endpointUrl": "@{listCallbackUrl()}"
+              }
+            },
+            "filter": {
+              "includedEventTypes": [
+                "Microsoft.Storage.BlobCreated"
+              ],
+              "subjectBeginsWith": "/blobServices/default/containers/orders/blobs/incoming/",
+              "subjectEndsWith": ".json"
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": {
+    "Initialize_reject_reason": {
+      "type": "InitializeVariable",
+      "description": "Empty means not rejected.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "rejectReason",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      },
+      "runAfter": {}
+    },
+    "Process_order": {
+      "type": "Scope",
+      "actions": {
+        "Validate_order": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "@{parameters('functionBaseUrl')}/api/validate-order",
+            "headers": {
+              "x-functions-key": "@parameters('functionKey')"
+            },
+            "body": {
+              "workflowRunId": "@workflow()['run']['name']",
+              "subject": "@triggerBody()?['subject']"
+            },
+            "retryPolicy": {
+              "type": "fixed",
+              "count": 4,
+              "interval": "PT15S"
+            }
+          },
+          "runAfter": {},
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs"
+              ]
+            }
+          }
+        },
+        "Is_order_id_readable": {
+          "type": "If",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@body('Validate_order')?['orderIdReadable']",
+                  true
+                ]
+              }
+            ]
+          },
+          "actions": {},
+          "runAfter": {
+            "Validate_order": [
+              "Succeeded"
+            ]
+          },
+          "else": {
+            "actions": {
+              "Stop_unreadable_order": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Succeeded"
+                },
+                "runAfter": {}
+              }
+            }
+          }
+        },
+        "Register_order": {
+          "type": "Http",
+          "description": "Also stores invalid orders, so a later file cannot reuse their number. More retries than elsewhere: this is the first database call, and the database may be resuming.",
+          "inputs": {
+            "method": "POST",
+            "uri": "@{parameters('functionBaseUrl')}/api/register-order",
+            "headers": {
+              "x-functions-key": "@parameters('functionKey')"
+            },
+            "body": {
+              "workflowRunId": "@workflow()['run']['name']",
+              "orderId": "@body('Validate_order')?['order']?['orderId']",
+              "sourceBlob": "@body('Validate_order')?['sourceBlob']",
+              "customerId": "@body('Validate_order')?['order']?['customerId']",
+              "paymentMethod": "@body('Validate_order')?['order']?['paymentMethod']",
+              "paymentToken": "@body('Validate_order')?['order']?['paymentToken']",
+              "deliveryType": "@body('Validate_order')?['order']?['deliveryType']"
+            },
+            "retryPolicy": {
+              "type": "fixed",
+              "count": 8,
+              "interval": "PT15S"
+            }
+          },
+          "runAfter": {
+            "Is_order_id_readable": [
+              "Succeeded"
+            ]
+          },
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs"
+              ]
+            }
+          }
+        },
+        "Is_duplicate_order": {
+          "type": "If",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@body('Register_order')?['isDuplicate']",
+                  true
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Stop_duplicate_order": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Succeeded"
+              },
+              "runAfter": {}
+            }
+          },
+          "runAfter": {
+            "Register_order": [
+              "Succeeded"
+            ]
+          },
+          "else": {
+            "actions": {}
+          }
+        },
+        "Is_order_valid": {
+          "type": "If",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@body('Validate_order')?['isValid']",
+                  true
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Check_customer": {
+              "type": "Http",
+              "description": "Parallel branch A.",
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('functionBaseUrl')}/api/check-customer",
+                "headers": {
+                  "x-functions-key": "@parameters('functionKey')"
+                },
+                "body": {
+                  "workflowRunId": "@workflow()['run']['name']",
+                  "orderId": "@body('Validate_order')?['order']?['orderId']",
+                  "customerId": "@body('Validate_order')?['order']?['customerId']"
+                },
+                "retryPolicy": {
+                  "type": "fixed",
+                  "count": 4,
+                  "interval": "PT15S"
+                }
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs"
+                  ]
+                }
+              }
+            },
+            "Check_each_product": {
+              "type": "Foreach",
+              "description": "Parallel branch B. Items are checked at the same time.",
+              "foreach": "@body('Validate_order')?['order']?['items']",
+              "actions": {
+                "Check_product": {
+                  "type": "Http",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{parameters('functionBaseUrl')}/api/check-product",
+                    "headers": {
+                      "x-functions-key": "@parameters('functionKey')"
+                    },
+                    "body": {
+                      "workflowRunId": "@workflow()['run']['name']",
+                      "orderId": "@body('Validate_order')?['order']?['orderId']",
+                      "productId": "@item()?['productId']",
+                      "quantity": "@item()?['quantity']"
+                    },
+                    "retryPolicy": {
+                      "type": "fixed",
+                      "count": 4,
+                      "interval": "PT15S"
+                    }
+                  },
+                  "runAfter": {},
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "inputs"
+                      ]
+                    }
+                  }
+                }
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 10
+                }
+              }
+            },
+            "Summarize_product_checks": {
+              "type": "Compose",
+              "description": "The worst product result, or an empty string. Independent of the order in which the checks finished.",
+              "inputs": "@if(contains(string(result('Check_each_product')), '\"reason\":\"PRODUCT_NOT_FOUND\"'), 'PRODUCT_NOT_FOUND', if(contains(string(result('Check_each_product')), '\"reason\":\"INSUFFICIENT_STOCK\"'), 'INSUFFICIENT_STOCK', ''))",
+              "runAfter": {
+                "Check_each_product": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Did_all_checks_pass": {
+              "type": "If",
+              "description": "The branches join here. A customer reason takes precedence over a product reason.",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@body('Check_customer')?['eligible']",
+                      true
+                    ]
+                  },
+                  {
+                    "equals": [
+                      "@outputs('Summarize_product_checks')",
+                      ""
+                    ]
+                  }
+                ]
+              },
+              "actions": {},
+              "runAfter": {
+                "Check_customer": [
+                  "Succeeded"
+                ],
+                "Summarize_product_checks": [
+                  "Succeeded"
+                ]
+              },
+              "else": {
+                "actions": {
+                  "Set_reason_from_checks": {
+                    "type": "SetVariable",
+                    "inputs": {
+                      "name": "rejectReason",
+                      "value": "@coalesce(body('Check_customer')?['reason'], outputs('Summarize_product_checks'))"
+                    },
+                    "runAfter": {}
+                  }
+                }
+              }
+            }
+          },
+          "runAfter": {
+            "Is_duplicate_order": [
+              "Succeeded"
+            ]
+          },
+          "else": {
+            "actions": {
+              "Set_reason_invalid_order": {
+                "type": "SetVariable",
+                "inputs": {
+                  "name": "rejectReason",
+                  "value": "INVALID_ORDER"
+                },
+                "runAfter": {}
+              }
+            }
+          }
+        },
+        "Can_stock_be_reserved": {
+          "type": "If",
+          "description": "Runs only while there is no reject reason.",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@variables('rejectReason')",
+                  ""
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Calculate_total": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('functionBaseUrl')}/api/calculate-total",
+                "headers": {
+                  "x-functions-key": "@parameters('functionKey')"
+                },
+                "body": {
+                  "workflowRunId": "@workflow()['run']['name']",
+                  "orderId": "@body('Validate_order')?['order']?['orderId']",
+                  "items": "@body('Validate_order')?['order']?['items']",
+                  "deliveryType": "@body('Validate_order')?['order']?['deliveryType']"
+                },
+                "retryPolicy": {
+                  "type": "fixed",
+                  "count": 4,
+                  "interval": "PT15S"
+                }
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs"
+                  ]
+                }
+              }
+            },
+            "Reserve_inventory": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('functionBaseUrl')}/api/reserve-inventory",
+                "headers": {
+                  "x-functions-key": "@parameters('functionKey')"
+                },
+                "body": {
+                  "workflowRunId": "@workflow()['run']['name']",
+                  "orderId": "@body('Validate_order')?['order']?['orderId']",
+                  "pricedItems": "@body('Calculate_total')?['pricedItems']",
+                  "subtotal": "@body('Calculate_total')?['subtotal']",
+                  "discountAmount": "@body('Calculate_total')?['discountAmount']",
+                  "deliveryFee": "@body('Calculate_total')?['deliveryFee']",
+                  "totalAmount": "@body('Calculate_total')?['totalAmount']"
+                },
+                "retryPolicy": {
+                  "type": "fixed",
+                  "count": 4,
+                  "interval": "PT15S"
+                }
+              },
+              "runAfter": {
+                "Calculate_total": [
+                  "Succeeded"
+                ]
+              },
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs"
+                  ]
+                }
+              }
+            },
+            "Was_stock_reserved": {
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@body('Reserve_inventory')?['reserved']",
+                      true
+                    ]
+                  }
+                ]
+              },
+              "actions": {},
+              "runAfter": {
+                "Reserve_inventory": [
+                  "Succeeded"
+                ]
+              },
+              "else": {
+                "actions": {
+                  "Set_reason_insufficient_stock": {
+                    "type": "SetVariable",
+                    "inputs": {
+                      "name": "rejectReason",
+                      "value": "@body('Reserve_inventory')?['reason']"
+                    },
+                    "runAfter": {}
+                  }
+                }
+              }
+            }
+          },
+          "runAfter": {
+            "Is_order_valid": [
+              "Succeeded"
+            ]
+          },
+          "else": {
+            "actions": {}
+          }
+        },
+        "Can_payment_be_taken": {
+          "type": "If",
+          "description": "Runs only while there is no reject reason.",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@variables('rejectReason')",
+                  ""
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Take_payment": {
+              "type": "Scope",
+              "description": "Try.",
+              "actions": {
+                "Process_payment": {
+                  "type": "Http",
+                  "description": "503 is retried. 402 (declined) is not.",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{parameters('functionBaseUrl')}/api/process-payment",
+                    "headers": {
+                      "x-functions-key": "@parameters('functionKey')"
+                    },
+                    "body": {
+                      "workflowRunId": "@workflow()['run']['name']",
+                      "orderId": "@body('Validate_order')?['order']?['orderId']"
+                    },
+                    "retryPolicy": {
+                      "type": "exponential",
+                      "count": 3,
+                      "interval": "PT5S",
+                      "minimumInterval": "PT5S",
+                      "maximumInterval": "PT1M"
+                    }
+                  },
+                  "runAfter": {},
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "inputs"
+                      ]
+                    }
+                  }
+                }
+              },
+              "runAfter": {}
+            },
+            "Handle_payment_failure": {
+              "type": "Scope",
+              "description": "Catch: return the stock, then decide the reason.",
+              "actions": {
+                "Release_inventory": {
+                  "type": "Http",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{parameters('functionBaseUrl')}/api/release-inventory",
+                    "headers": {
+                      "x-functions-key": "@parameters('functionKey')"
+                    },
+                    "body": {
+                      "workflowRunId": "@workflow()['run']['name']",
+                      "orderId": "@body('Validate_order')?['order']?['orderId']"
+                    },
+                    "retryPolicy": {
+                      "type": "fixed",
+                      "count": 4,
+                      "interval": "PT15S"
+                    }
+                  },
+                  "runAfter": {},
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "inputs"
+                      ]
+                    }
+                  }
+                },
+                "Did_payment_succeed_after_all": {
+                  "type": "If",
+                  "description": "True when only the response was lost. The order then continues to confirmation.",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@body('Release_inventory')?['paymentSucceeded']",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {},
+                  "runAfter": {
+                    "Release_inventory": [
+                      "Succeeded"
+                    ]
+                  },
+                  "else": {
+                    "actions": {
+                      "Set_reason_payment_failed": {
+                        "type": "SetVariable",
+                        "inputs": {
+                          "name": "rejectReason",
+                          "value": "@if(equals(outputs('Process_payment')?['statusCode'], 402), 'PAYMENT_DECLINED', 'PAYMENT_UNAVAILABLE')"
+                        },
+                        "runAfter": {}
+                      }
+                    }
+                  }
+                }
+              },
+              "runAfter": {
+                "Take_payment": [
+                  "Failed",
+                  "TimedOut"
+                ]
+              }
+            }
+          },
+          "runAfter": {
+            "Can_stock_be_reserved": [
+              "Succeeded"
+            ]
+          },
+          "else": {
+            "actions": {}
+          }
+        },
+        "Finalize_order": {
+          "type": "Http",
+          "description": "CONFIRMED if there is no reject reason, otherwise REJECTED.",
+          "inputs": {
+            "method": "POST",
+            "uri": "@{parameters('functionBaseUrl')}/api/finalize-order",
+            "headers": {
+              "x-functions-key": "@parameters('functionKey')"
+            },
+            "body": {
+              "workflowRunId": "@workflow()['run']['name']",
+              "orderId": "@body('Validate_order')?['order']?['orderId']",
+              "rejectReason": "@variables('rejectReason')"
+            },
+            "retryPolicy": {
+              "type": "fixed",
+              "count": 4,
+              "interval": "PT15S"
+            }
+          },
+          "runAfter": {
+            "Can_payment_be_taken": [
+              "Succeeded"
+            ]
+          },
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs"
+              ]
+            }
+          }
+        }
+      },
+      "runAfter": {
+        "Initialize_reject_reason": [
+          "Succeeded"
+        ]
+      }
+    },
+    "Handle_technical_failure": {
+      "type": "Scope",
+      "description": "Catch for the whole order. Business rejections do not come here.",
+      "actions": {
+        "List_step_statuses": {
+          "type": "Compose",
+          "inputs": [
+            {
+              "step": "Validate_order",
+              "status": "@actions('Validate_order')?['status']",
+              "code": "@actions('Validate_order')?['code']"
+            },
+            {
+              "step": "Register_order",
+              "status": "@actions('Register_order')?['status']",
+              "code": "@actions('Register_order')?['code']"
+            },
+            {
+              "step": "Check_customer",
+              "status": "@actions('Check_customer')?['status']",
+              "code": "@actions('Check_customer')?['code']"
+            },
+            {
+              "step": "Check_each_product",
+              "status": "@actions('Check_each_product')?['status']",
+              "code": "@actions('Check_each_product')?['code']"
+            },
+            {
+              "step": "Summarize_product_checks",
+              "status": "@actions('Summarize_product_checks')?['status']",
+              "code": "@actions('Summarize_product_checks')?['code']"
+            },
+            {
+              "step": "Calculate_total",
+              "status": "@actions('Calculate_total')?['status']",
+              "code": "@actions('Calculate_total')?['code']"
+            },
+            {
+              "step": "Reserve_inventory",
+              "status": "@actions('Reserve_inventory')?['status']",
+              "code": "@actions('Reserve_inventory')?['code']"
+            },
+            {
+              "step": "Release_inventory",
+              "status": "@actions('Release_inventory')?['status']",
+              "code": "@actions('Release_inventory')?['code']"
+            },
+            {
+              "step": "Finalize_order",
+              "status": "@actions('Finalize_order')?['status']",
+              "code": "@actions('Finalize_order')?['code']"
+            }
+          ],
+          "runAfter": {}
+        },
+        "Find_failed_step": {
+          "type": "Query",
+          "inputs": {
+            "from": "@outputs('List_step_statuses')",
+            "where": "@or(equals(item()?['status'], 'Failed'), equals(item()?['status'], 'TimedOut'))"
+          },
+          "runAfter": {
+            "List_step_statuses": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Did_this_run_register_the_order": {
+          "type": "If",
+          "description": "Protects an order that belongs to another run.",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@body('Register_order')?['isDuplicate']",
+                  false
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Release_inventory_after_failure": {
+              "type": "Http",
+              "description": "Best effort. 409 is normal when nothing was reserved.",
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('functionBaseUrl')}/api/release-inventory",
+                "headers": {
+                  "x-functions-key": "@parameters('functionKey')"
+                },
+                "body": {
+                  "workflowRunId": "@workflow()['run']['name']",
+                  "orderId": "@body('Validate_order')?['order']?['orderId']"
+                },
+                "retryPolicy": {
+                  "type": "fixed",
+                  "count": 4,
+                  "interval": "PT15S"
+                }
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs"
+                  ]
+                }
+              }
+            },
+            "Reject_order_after_failure": {
+              "type": "Http",
+              "description": "Best effort. A PAID order stays PAID for manual reconciliation.",
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('functionBaseUrl')}/api/finalize-order",
+                "headers": {
+                  "x-functions-key": "@parameters('functionKey')"
+                },
+                "body": {
+                  "workflowRunId": "@workflow()['run']['name']",
+                  "orderId": "@body('Validate_order')?['order']?['orderId']",
+                  "rejectReason": "SYSTEM_ERROR"
+                },
+                "retryPolicy": {
+                  "type": "fixed",
+                  "count": 4,
+                  "interval": "PT15S"
+                }
+              },
+              "runAfter": {
+                "Release_inventory_after_failure": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              },
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs"
+                  ]
+                }
+              }
+            }
+          },
+          "runAfter": {
+            "Find_failed_step": [
+              "Succeeded",
+              "Failed",
+              "TimedOut"
+            ]
+          },
+          "else": {
+            "actions": {}
+          }
+        },
+        "Stop_failed_run": {
+          "type": "Terminate",
+          "inputs": {
+            "runStatus": "Failed",
+            "runError": {
+              "code": "@{coalesce(first(body('Find_failed_step'))?['step'], 'Unknown_step')}_failed",
+              "message": "Order @{coalesce(body('Validate_order')?['order']?['orderId'], 'unknown')}: step @{coalesce(first(body('Find_failed_step'))?['step'], 'unknown')} ended with @{coalesce(first(body('Find_failed_step'))?['code'], 'no code')}."
+            }
+          },
+          "runAfter": {
+            "Did_this_run_register_the_order": [
+              "Succeeded",
+              "Failed",
+              "TimedOut"
+            ]
+          }
+        }
+      },
+      "runAfter": {
+        "Process_order": [
+          "Failed",
+          "TimedOut"
+        ]
+      }
+    },
+    "Send_notification": {
+      "type": "Http",
+      "inputs": {
+        "method": "POST",
+        "uri": "@{parameters('functionBaseUrl')}/api/send-notification",
+        "headers": {
+          "x-functions-key": "@parameters('functionKey')"
+        },
+        "body": {
+          "workflowRunId": "@workflow()['run']['name']",
+          "orderId": "@body('Validate_order')?['order']?['orderId']"
+        },
+        "retryPolicy": {
+          "type": "fixed",
+          "count": 2,
+          "interval": "PT5S"
+        }
+      },
+      "runAfter": {
+        "Process_order": [
+          "Succeeded"
+        ]
+      },
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "inputs"
+          ]
+        }
+      }
+    },
+    "Note_notification_failure": {
+      "type": "Compose",
+      "description": "Catch: the order result does not change.",
+      "inputs": "The notification failed. The order keeps its status.",
+      "runAfter": {
+        "Send_notification": [
+          "Failed",
+          "TimedOut"
+        ]
+      }
+    },
+    "Complete_run": {
+      "type": "Terminate",
+      "inputs": {
+        "runStatus": "Succeeded"
+      },
+      "runAfter": {
+        "Send_notification": [
+          "Succeeded",
+          "Failed",
+          "TimedOut"
+        ],
+        "Note_notification_failure": [
+          "Succeeded",
+          "Skipped"
+        ]
+      }
+    }
+  },
+  "outputs": {}
+}
