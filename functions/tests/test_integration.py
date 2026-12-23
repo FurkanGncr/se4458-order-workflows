@@ -6,6 +6,7 @@ and deletes them afterwards, so the demo data is not touched.
 
 import os
 import random
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -138,7 +139,21 @@ def shop():
 
 
 def together(*calls):
-    """Run the calls at the same time. Return results; exceptions are returned too."""
+    """Run the calls at the same time. Return results; exceptions are returned too.
+
+    Connecting takes a different time in each thread, so the threads wait for each other
+    after their first connection. Their first statements then really compete.
+    """
+    connect = db._connect
+    barrier = threading.Barrier(len(calls))
+    local = threading.local()
+
+    def connect_and_wait():
+        connection = connect()
+        if not getattr(local, "started", False):
+            local.started = True
+            barrier.wait(timeout=60)
+        return connection
 
     def safe(call):
         try:
@@ -146,8 +161,10 @@ def together(*calls):
         except Exception as error:
             return error
 
-    with ThreadPoolExecutor(len(calls)) as pool:
-        return list(pool.map(safe, calls))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(db, "_connect", connect_and_wait)
+        with ThreadPoolExecutor(len(calls)) as pool:
+            return list(pool.map(safe, calls))
 
 
 def test_same_run_can_register_again(shop):
