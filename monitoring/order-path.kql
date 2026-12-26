@@ -1,0 +1,20 @@
+// The full path of one order: every workflow step and every function answer, in time order.
+// Set the order number, then run in the Log Analytics workspace log-orders.
+// New rows need about 5 minutes to arrive.
+let order = "ORD-1006";
+let functionLogs = AppTraces
+    | where TimeGenerated > ago(24h) and Message startswith "{" and Message has order
+    | extend Log = parse_json(Message)
+    | where tostring(Log.orderId) == order
+    | project Time = TimeGenerated, RunId = tostring(Log.workflowRunId), Source = "Function",
+        Step = tostring(Log.function), Result = tostring(Log.outcome), Code = tostring(Log.status);
+let runs = functionLogs | distinct RunId;
+let workflowSteps = AzureDiagnostics
+    | where TimeGenerated > ago(24h)
+    | where ResourceProvider == "MICROSOFT.LOGIC" and Category == "WorkflowRuntime"
+    | where OperationName endswith "/workflowActionCompleted" and status_s != "Skipped"
+    | where resource_runId_s in (runs)
+    | project Time = endTime_t, RunId = resource_runId_s, Source = "Workflow",
+        Step = resource_actionName_s, Result = status_s, Code = code_s;
+union functionLogs, workflowSteps
+| order by RunId asc, Time asc

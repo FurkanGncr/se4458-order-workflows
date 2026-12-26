@@ -1,0 +1,14 @@
+// Orders whose payment was tried more than once, with every answer in order.
+// Run in the Log Analytics workspace log-orders. New rows need about 5 minutes to arrive.
+AppTraces
+| where TimeGenerated > ago(24h) and Message startswith "{" and Message has "process-payment"
+| extend Log = parse_json(Message)
+| where tostring(Log.function) == "process-payment"
+| project TimeGenerated, OrderId = tostring(Log.orderId), RunId = tostring(Log.workflowRunId),
+    Outcome = tostring(Log.outcome), Status = toint(Log.status)
+| order by TimeGenerated asc
+| summarize Attempts = count(), Answers = make_list(strcat(Status, " ", Outcome)),
+    FirstAttempt = min(TimeGenerated), LastAttempt = max(TimeGenerated) by OrderId, RunId
+| where Attempts > 1
+| extend SecondsBetween = round((LastAttempt - FirstAttempt) / 1s, 1)
+| order by FirstAttempt desc
