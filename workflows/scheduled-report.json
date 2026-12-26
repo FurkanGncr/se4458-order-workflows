@@ -1,0 +1,131 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "functionBaseUrl": {
+      "type": "String"
+    },
+    "functionKey": {
+      "type": "SecureString"
+    },
+    "reportPeriod": {
+      "type": "String",
+      "allowedValues": [
+        "FIVE_MINUTES",
+        "DAILY"
+      ]
+    },
+    "reportContainerUrl": {
+      "type": "String"
+    },
+    "identityId": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "Recurrence": {
+      "type": "Recurrence",
+      "description": "Demo schedule: every 5 minutes, 1 minute after the window has ended. infra/workflows.bicep sets the schedule from its parameters.",
+      "recurrence": {
+        "frequency": "Minute",
+        "interval": 5,
+        "startTime": "2026-01-01T00:01:00Z",
+        "timeZone": "UTC"
+      }
+    }
+  },
+  "actions": {
+    "Create_report": {
+      "type": "Scope",
+      "actions": {
+        "Generate_report": {
+          "type": "Http",
+          "description": "Uses the trigger time, so a retry reports the same period. As many retries as Register_order: this is the first database call, and the database may be resuming.",
+          "inputs": {
+            "method": "POST",
+            "uri": "@{parameters('functionBaseUrl')}/api/generate-report",
+            "headers": {
+              "x-functions-key": "@parameters('functionKey')"
+            },
+            "body": {
+              "workflowRunId": "@workflow()['run']['name']",
+              "period": "@parameters('reportPeriod')",
+              "referenceTime": "@trigger()['startTime']"
+            },
+            "retryPolicy": {
+              "type": "fixed",
+              "count": 8,
+              "interval": "PT15S"
+            }
+          },
+          "runAfter": {},
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs"
+              ]
+            }
+          }
+        },
+        "Store_report": {
+          "type": "Http",
+          "description": "The name depends only on the period, so writing again replaces the same file.",
+          "inputs": {
+            "method": "PUT",
+            "uri": "@{parameters('reportContainerUrl')}/@{formatDateTime(body('Generate_report')['periodEnd'], 'yyyy/MM/dd')}/report-@{formatDateTime(body('Generate_report')['periodEnd'], 'yyyyMMdd''T''HHmmss''Z''')}.json",
+            "headers": {
+              "Content-Type": "application/json",
+              "x-ms-blob-type": "BlockBlob",
+              "x-ms-version": "2023-11-03"
+            },
+            "body": "@body('Generate_report')",
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "identity": "@parameters('identityId')",
+              "audience": "https://storage.azure.com/"
+            },
+            "retryPolicy": {
+              "type": "fixed",
+              "count": 4,
+              "interval": "PT15S"
+            }
+          },
+          "runAfter": {
+            "Generate_report": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "runAfter": {}
+    },
+    "Complete_run": {
+      "type": "Terminate",
+      "inputs": {
+        "runStatus": "Succeeded"
+      },
+      "runAfter": {
+        "Create_report": [
+          "Succeeded"
+        ]
+      }
+    },
+    "Stop_failed_run": {
+      "type": "Terminate",
+      "inputs": {
+        "runStatus": "Failed",
+        "runError": {
+          "code": "@{if(equals(actions('Generate_report')?['status'], 'Succeeded'), 'Store_report', 'Generate_report')}_failed",
+          "message": "The report was not stored. See the failed step in the run history."
+        }
+      },
+      "runAfter": {
+        "Create_report": [
+          "Failed",
+          "TimedOut"
+        ]
+      }
+    }
+  },
+  "outputs": {}
+}
