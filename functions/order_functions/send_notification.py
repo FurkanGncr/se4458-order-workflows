@@ -4,7 +4,7 @@ from shared import db
 from shared.errors import TransientError
 from shared.models import Result, SendNotificationRequest
 
-FAILING_DOMAIN = "@fail.example"  # TEST ONLY (plan, section 10)
+FAILING_DOMAIN = "@fail.example"  # TEST ONLY (README, assumption 19)
 
 
 def compose(order_id: str, status: str) -> tuple[str, str]:

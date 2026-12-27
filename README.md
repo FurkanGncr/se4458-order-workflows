@@ -55,6 +55,8 @@ Action names are in [workflows/order-processing.json](workflows/order-processing
 
 ![System architecture](docs/architecture.png)
 
+Editable source: [docs/architecture.svg](docs/architecture.svg).
+
 1. An order file is uploaded to `orders/incoming/` in the data storage account.
 2. Event Grid filters the event and starts `logic-order-processing`.
 3. The workflow calls the functions over HTTPS. The functions read the file and use the database. The workflow itself holds only the order of the steps and the decisions.
@@ -96,7 +98,24 @@ The variable `rejectReason` starts empty, and each later stage runs only while i
 | `Register_order`, `Generate_report` | Fixed, 8 retries, 15 s: the first database call of a run, and the database may be paused |
 | All other HTTP actions | Fixed, 4 retries, 15 s |
 
-Logic Apps retries 408, 429 and 5xx answers. The functions return 503 for temporary failures and 402 for a declined payment, so a declined payment is not retried.
+Logic Apps retries 408, 429 and 5xx answers, and nothing else.
+
+### HTTP status contract
+
+Every function uses the same status codes ([errors.py](functions/shared/errors.py)), so the workflow can tell a rejection from a fault.
+
+| Status | Meaning | Retried? |
+|---|---|---|
+| 200 | Completed, **including business results** such as "customer blocked" | No |
+| 400 | The request breaks the contract: a bug, not a rejected order | No |
+| 402 | Payment permanently declined | No |
+| 409 | The order does not exist or is not in the state that this step expects | No |
+| 500 | Unexpected error | Yes |
+| 503 | Temporary failure | Yes |
+
+**Every step can be repeated.** Work that is already done returns its earlier result instead of running again: stock is taken and returned once, and a payment is charged once.
+
+The functions are called with HTTP actions, not with the built-in Azure Functions action, because the documentation of that action does not cover Python apps on Flex Consumption.
 
 **Technical failures.** Steps 1-9 are in the scope `Process_order`. If it fails, `Handle_technical_failure` finds the failed step. If this run had registered the order, it returns the stock and rejects the order with `SYSTEM_ERROR`. The run then ends as Failed with a code such as `Reserve_inventory_failed`.
 
@@ -391,7 +410,19 @@ For T10, change the price of P100 to 30.00 in the database before uploading `T10
 
 **Choice:** Logic Apps Consumption, which is always stateful. It corresponds to Step Functions **Standard**. The counterpart of **Express** is a stateless workflow in Logic Apps Standard.
 
-**Cost logic (lecture, slides 20-21).** Step Functions Standard charges per state transition; Express charges per execution and duration. Logic Apps Consumption follows the per-transition logic: every executed action is billed, including each loop iteration and each retry. Skipped actions are not.
+**Cost logic (source: lecture slides 20-21).** The lecture compares both types for a workflow with 3 steps and 10,000 files. Standard charges every state transition; Express charges every execution plus its duration and memory. Logic Apps Consumption works like Standard: every executed action is billed, including each loop iteration and each retry. Skipped actions are not.
+
+| 10,000 files | Billed units | Calculation |
+|---|---|---|
+| Lecture, Standard | About 30,000 state transitions | 3 × 10,000 |
+| Lecture, Express | 10,000 executions, plus duration and memory | 1 × 10,000 |
+| **This project,** 2 items per order | **230,000 actions**, plus 20,000 trigger calls | 23 × 10,000 and 2 × 10,000 |
+
+For this project that is 230,000 × $0.000045 = $10.35 for actions and 20,000 × $0.000145 = $2.90 for the trigger, **$13.25** before free allowances. The number of steps matters: this workflow has almost 8 times as many billed steps as the example.
+
+The lecture recommends Express for short work in high volume, and Standard for long-running processes that must be audited. Orders arrive in high volume, but each one takes a payment and must be traceable, so the second argument weighs more here.
+
+Billed actions per order:
 
 | Case | Billed actions |
 |---|---|
@@ -406,7 +437,7 @@ This count was checked against the invoice: the runs of 23 December add up to 31
 - **Consequence for cost:** a longer workflow costs more, waiting does not. An order with 2 items costs 23 × $0.000045 = $0.00104 in actions, plus $0.00029 for the trigger.
 - **Consequence for design:** duplicates stop after 5 actions, and Event Grid filters files before a run starts.
 - **Volume:** a fixed-price Logic Apps Standard plan becomes cheaper at about 182,000 orders a month ([calculation](#logic-apps-consumption-or-standard)).
-- **Duration:** runs took about 2 to 18 seconds, and 68 seconds with a paused database. That would also fit a stateless workflow with its limit of 5 minutes, so duration did not decide.
+- **Duration:** runs took about 2 to 18 seconds, and 68 seconds with a paused database. A single order would also fit a stateless workflow with its limit of 5 minutes, so duration did not decide.
 
 **Why stateful:** payment and auditability decided.
 
@@ -475,7 +506,7 @@ With 1, every parallel call needs its own instance, and starting one takes about
 | One popular product | One reservation every 36 ms | Its row is locked until commit; `Reserve_inventory` took 42 ms on average | Orders for it would queue |
 | Log Analytics | About 17 GB | Cap of 0.1 GB a day | Logs stop after about 600 orders |
 
-**What clogs first: the action limit of Logic Apps.** At 23 actions per order it allows about 14.5 orders per second, half of what is needed. The hour of orders would need at least 1.9 hours. After raising that limit, the functions and the 1 vCore database are next.
+**What clogs first: the action limit of Logic Apps.** At 23 actions per order it allows about 14.5 orders per second, half of what is needed. The 100,000 orders would need at least 2,300,000 / 1,200,000 = 1.9 hours. After raising that limit, the functions and the 1 vCore database are next.
 
 Limits read on 26 December 2026: [Logic Apps](https://learn.microsoft.com/azure/logic-apps/logic-apps-limits-and-config), [Flex Consumption](https://learn.microsoft.com/azure/azure-functions/flex-consumption-plan), [Azure SQL](https://learn.microsoft.com/azure/azure-sql/database/resource-limits-vcore-single-databases).
 
@@ -492,7 +523,8 @@ Blob Storage -> Event Grid -> Service Bus queue -> logic-order-processing -> Fun
                                      +-> dead-letter queue
 ```
 
-- **Load levelling:** Event Grid fills the queue at any speed, and the workflow takes messages at a fixed speed. With 30 runs at a time of about 2.5 seconds each, that is 12 orders per second and about 83,000 actions per 5 minutes, below the limit. The 100,000 orders finish in about 2.3 hours, and the queue holds the rest. Customers wait longer, but no order is lost to overload.
+- **Load levelling:** Event Grid fills the queue at any speed, and the workflow takes messages at a fixed speed. With 30 runs at a time of about 2.5 seconds each, that is 12 orders per second and about 83,000 actions per 5 minutes, below the limit. The queue holds the rest. Customers wait longer, but orders are not lost to overload.
+- **Time needed:** at the full Logic Apps limit, 2,300,000 actions / 1,200,000 per hour = about **1.9 hours**, the shortest possible time. With the 12 orders per second chosen here, 100,000 / 12 = about **2.3 hours**. The difference is deliberate: this speed uses 83% of the limit and leaves the rest for retries.
 - **Safe delivery:** the workflow removes a message only after the order is finished. If a run fails, the message returns to the queue.
 - **Dead-letter queue:** after 10 failed deliveries (the default), Service Bus moves the message to the dead-letter queue. An operator can inspect it and send it again. Today, a file that fails at `Register_order` leaves only a failed run.
 - **Required code change:** `register-order` recognises a retry by the workflow run ID. A message delivered again starts a **new** run, which would be treated as a duplicate and stop. The check would have to use the event ID and continue from the stored status.
@@ -734,7 +766,3 @@ After grading, delete everything. The script lists the resources and asks for th
 ```bash
 scripts/cleanup.sh
 ```
-
----
-
-Design and plan: [docs/PLAN.md](docs/PLAN.md). Progress and measurements: [docs/PROGRESS.md](docs/PROGRESS.md).

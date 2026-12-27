@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only preflight checks for Phase 0. Creates, changes and registers nothing.
+# Read-only preflight checks before the deployment. Creates, changes and registers nothing.
 # Subscription and tenant IDs are masked in the output and never written to disk.
 #
 # Usage: bash scripts/preflight.sh [region ...]

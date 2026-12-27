@@ -1,4 +1,4 @@
-"""Errors that map to the HTTP status contract (plan, section 6)."""
+"""Errors that map to the HTTP status contract (README, HTTP status contract)."""
 
 
 class AppError(Exception):

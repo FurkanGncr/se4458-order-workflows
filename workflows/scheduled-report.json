@@ -25,7 +25,7 @@
   "triggers": {
     "Recurrence": {
       "type": "Recurrence",
-      "description": "Demo schedule: every 5 minutes, 1 minute after the window has ended. infra/workflows.bicep sets the schedule from its parameters.",
+      "description": "Demo schedule: every 5 minutes, 1 minute after the window has ended. infra/report-workflow.bicep sets the schedule from its parameters.",
       "recurrence": {
         "frequency": "Minute",
         "interval": 5,

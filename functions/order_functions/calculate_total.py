@@ -35,7 +35,7 @@ def round_money(amount: Decimal) -> Decimal:
 def compute_totals(
     items: list[OrderItem], prices: dict[str, Decimal], delivery_type: DeliveryType
 ) -> Totals:
-    """Pure pricing rule (plan, section 8, rule 4)."""
+    """Pure pricing rule (README, Business Assumptions, item 4)."""
     priced = [
         PricedItem(
             product_id=item.product_id,

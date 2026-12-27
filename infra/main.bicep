@@ -2,7 +2,7 @@
 // Subscription scope, so that what-if can run before the resource group exists.
 targetScope = 'subscription'
 
-@description('Region for every resource (plan, section 3).')
+@description('Region for every resource (README, assumption 20).')
 param location string = 'francecentral'
 
 param resourceGroupName string = 'rg-order-workflows'

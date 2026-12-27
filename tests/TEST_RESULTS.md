@@ -103,7 +103,7 @@ Both files were uploaded together; both runs started at 17:19:22. P600 had 1 uni
 
 P600 went from 1 to 0. **ORD-1014 was rejected at the reservation, not in the earlier stock check:** in its run, `Reserve_inventory` and `Set_reason_insufficient_stock` ran, while `Set_reason_from_checks` was skipped. Both orders had seen one available unit, and the conditional update in the transaction let only one of them take it.
 
-## Earlier technical tests (Phases 2 and 3)
+## Earlier technical tests
 
 These tests ran on 23 December 2026, before the official run. They cover behaviour that T1-T13 do not.
 

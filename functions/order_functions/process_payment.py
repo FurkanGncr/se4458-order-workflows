@@ -1,7 +1,7 @@
 """process-payment: simulated charge, at most one success per order.
 
 No real payment provider is called. The payment token stored with the order selects the
-outcome (plan, section 10).
+outcome (README, Business Assumptions, item 19).
 """
 
 import uuid

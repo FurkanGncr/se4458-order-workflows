@@ -48,7 +48,7 @@ def _reject_constant(name: str) -> None:
 
 
 def validate_content(content: bytes) -> dict[str, Any]:
-    """Pure validation of the file content (plan, section 8, rules 1 and 2)."""
+    """Pure validation of the file content (README, assumptions 1 and 2)."""
     try:
         # Decimal keeps 2.0 distinct from 2, so it is not accepted as a quantity.
         data = json.loads(

@@ -44,7 +44,7 @@ ProductId = Annotated[str, Field(pattern=r"^\S{1,50}$")]
 Quantity = Annotated[int, Field(ge=1, le=100)]
 PaymentMethod = Literal["CREDIT_CARD", "DEBIT_CARD"]
 DeliveryType = Literal["STANDARD", "EXPRESS"]
-# Simulation only (plan, section 10).
+# Simulation only (README, assumption 19).
 PaymentToken = Literal["tok_success", "tok_transient_failure", "tok_declined"]
 RejectReason = Literal[
     "INVALID_ORDER",
