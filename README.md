@@ -2,6 +2,8 @@
 
 SE 4458, Assignment 3 (Group A).
 
+**Author:** Furkan Gencer
+
 An order is a JSON file. Uploading it to Blob Storage starts a workflow that validates the order, checks customer and stock, calculates the total, reserves stock, takes a simulated payment, confirms or rejects the order and notifies the customer. A second workflow runs on a schedule and writes a summary report to Blob Storage.
 
 - **Platform:** the assignment is written for AWS. The instructor allowed Azure for this project and asked for a cost analysis ([below](#cost-analysis)).
